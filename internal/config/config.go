@@ -15,7 +15,9 @@ import (
 type Config struct {
 	Mihomo            Mihomo
 	Prometheus        Prometheus
-	Telegraf          Telegraf
+	CollectLogs       bool
+	VPSHosts          string
+	EnableClients     bool
 	HTTP              HTTP
 	EnableClientProxy bool
 	LogLevel          string
@@ -33,12 +35,6 @@ type Prometheus struct {
 	Listen  string
 }
 
-type Telegraf struct {
-	Enabled       bool
-	URL           string
-	FlushInterval time.Duration
-}
-
 type HTTP struct {
 	Timeout time.Duration
 }
@@ -46,11 +42,12 @@ type HTTP struct {
 // Defaults returns a fresh configuration with no dependency on process state.
 func Defaults() Config {
 	return Config{
-		Mihomo:     Mihomo{URL: "http://127.0.0.1:9090", ConnectionInterval: time.Second, ReconnectInterval: 2 * time.Second},
-		Prometheus: Prometheus{Enabled: true, Listen: ":9091"},
-		Telegraf:   Telegraf{URL: "http://127.0.0.1:8186/mihomo", FlushInterval: 10 * time.Second},
-		HTTP:       HTTP{Timeout: 5 * time.Second},
-		LogLevel:   "info",
+		Mihomo:        Mihomo{URL: "http://127.0.0.1:9090", ConnectionInterval: time.Second, ReconnectInterval: time.Second},
+		Prometheus:    Prometheus{Enabled: true, Listen: ":9091"},
+		CollectLogs:   true,
+		EnableClients: true,
+		HTTP:          HTTP{Timeout: 5 * time.Second},
+		LogLevel:      "info",
 	}
 }
 
@@ -72,9 +69,9 @@ func Parse(args []string, lookupEnv func(string) (string, bool), output io.Write
 	fs.DurationVar(&c.Mihomo.ReconnectInterval, "reconnect-interval", c.Mihomo.ReconnectInterval, "Reconnect delay (RECONNECT_INTERVAL)")
 	fs.BoolVar(&c.Prometheus.Enabled, "output-prometheus", c.Prometheus.Enabled, "Enable Prometheus (OUTPUT_PROMETHEUS)")
 	fs.StringVar(&c.Prometheus.Listen, "prometheus-listen", c.Prometheus.Listen, "Listen address (PROMETHEUS_LISTEN)")
-	fs.BoolVar(&c.Telegraf.Enabled, "output-telegraf", c.Telegraf.Enabled, "Enable Telegraf (OUTPUT_TELEGRAF)")
-	fs.StringVar(&c.Telegraf.URL, "telegraf-url", c.Telegraf.URL, "Push URL (TELEGRAF_URL)")
-	fs.DurationVar(&c.Telegraf.FlushInterval, "flush-interval", c.Telegraf.FlushInterval, "Push interval (FLUSH_INTERVAL)")
+	fs.BoolVar(&c.CollectLogs, "mihomo-collect-logs", c.CollectLogs, "Count warning and error events (MIHOMO_COLLECT_LOGS)")
+	fs.StringVar(&c.VPSHosts, "mihomo-vps-hosts", "", "Space-separated server hosts without ports (MIHOMO_VPS_HOSTS)")
+	fs.BoolVar(&c.EnableClients, "enable-clients", c.EnableClients, "Expose per-client metrics (ENABLE_CLIENTS)")
 	fs.DurationVar(&c.HTTP.Timeout, "http-timeout", c.HTTP.Timeout, "HTTP timeout (HTTP_TIMEOUT)")
 	fs.BoolVar(&c.EnableClientProxy, "enable-client-proxy", false, "Enable combined dimension (ENABLE_CLIENT_PROXY)")
 	fs.StringVar(&c.LogLevel, "log-level", c.LogLevel, "Log level (LOG_LEVEL)")
@@ -110,16 +107,14 @@ func Parse(args []string, lookupEnv func(string) (string, bool), output io.Write
 
 // Validate is also used by callers that construct Config directly.
 func (c Config) Validate() error {
-	if !c.Prometheus.Enabled && !c.Telegraf.Enabled {
-		return fmt.Errorf("at least one output must be enabled")
+	if !c.Prometheus.Enabled {
+		return fmt.Errorf("prometheus is the only supported output")
 	}
 	if err := validHTTPURL("MIHOMO_URL", c.Mihomo.URL); err != nil {
 		return err
 	}
-	if c.Telegraf.Enabled {
-		if err := validHTTPURL("TELEGRAF_URL", c.Telegraf.URL); err != nil {
-			return err
-		}
+	if !c.EnableClients && c.EnableClientProxy {
+		return fmt.Errorf("client-proxy metrics require ENABLE_CLIENTS")
 	}
 	if c.Mihomo.ConnectionInterval < time.Millisecond || c.Mihomo.ConnectionInterval%time.Millisecond != 0 {
 		return fmt.Errorf("CONNECTION_INTERVAL must be a positive whole number of milliseconds")
@@ -128,7 +123,7 @@ func (c Config) Validate() error {
 		name  string
 		value time.Duration
 	}{
-		{"FLUSH_INTERVAL", c.Telegraf.FlushInterval}, {"HTTP_TIMEOUT", c.HTTP.Timeout}, {"RECONNECT_INTERVAL", c.Mihomo.ReconnectInterval},
+		{"HTTP_TIMEOUT", c.HTTP.Timeout}, {"RECONNECT_INTERVAL", c.Mihomo.ReconnectInterval},
 	} {
 		if item.value <= 0 {
 			return fmt.Errorf("%s must be greater than zero", item.name)

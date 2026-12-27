@@ -1,54 +1,53 @@
 # Changelog
 
-本项目的所有重要变更都会记录在此文件中。
-
-格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，版本号遵循 [Semantic Versioning](https://semver.org/lang/zh-CN/)。
-
 ## [Unreleased]
 
-### Added
+## [0.2.0]
 
-- 增加 Grafana V2 面板模板及导入说明；数据源采用可选择的 Prometheus 变量，移除固定 UID 和原实例元数据。
-- README 补充 Grafana 面板导入、数据源和节点选择步骤，以及实际面板预览图。
+- Add optional log-stream metrics and configurable server matching.
+- Add a Grafana V2 dashboard with a selectable Prometheus data source and no instance-specific metadata.
+- Document dashboard import, data source selection and instance filtering.
+- Bound inactive connection aggregates and support disabling client metrics.
+- Retry independent subscriptions with exponential backoff.
+- Remove Telegraf push mode, its flags and its two exporter metrics. Use a Prometheus scraper instead.
 
 ## [0.1.1] - 2026-09-21
 
 ### Added
 
-- 增加 Linux systemd 服务安装、配置和运维示例。
+- Added examples for installing, configuring and managing the exporter as a Linux systemd service.
 
 ### Changed
 
-- GitHub Actions 升级到 Node.js 24 运行时对应版本。
-- README 按从简单到复杂的顺序调整，并增加单行快速启动示例。
+- Updated GitHub Actions to versions that use Node.js 24.
+- Reorganized the README to introduce basic usage first and added a one-line quick start.
 
 ### Fixed
 
-- `/traffic` 和 `/connections` 统一使用 WebSocket；修复普通 HTTP GET 只返回一次 connections snapshot，导致 exporter 持续重连且 `CONNECTION_INTERVAL` 不生效的问题。
+- Switched both `/traffic` and `/connections` to WebSockets. A plain HTTP GET returned only one connection snapshot, causing repeated reconnects and preventing `CONNECTION_INTERVAL` from taking effect.
 
 ## [0.1.0] - 2026-09-21
 
 ### Added
 
-- 支持持续采集 Mihomo `/traffic` 和 `/connections` HTTP stream。
-- 支持 Global、Client、Proxy 及可选 Client × Proxy 维度聚合。
-- 提供 Prometheus metrics、健康检查和 Telegraf Line Protocol 推送。
-- 支持连接增量追踪、counter reset、流量误差指标与可靠 pending 重试。
-- 提供环境变量配置、自动重连、优雅关闭与周期状态日志。
-- 所有运行配置支持 CLI 参数，新增 `--help` 和 `--version`；环境变量优先于 CLI 参数。
-- 提供 Docker、Docker Compose、GitHub Actions CI 和多平台 Release 构建。
-- 使用 MIT License 发布。
+- Added continuous collection from Mihomo's `/traffic` and `/connections` HTTP streams.
+- Added global, per-client, per-proxy and optional client/proxy pair aggregates.
+- Added Prometheus metrics, health checks and line protocol pushes to Telegraf.
+- Added per-connection deltas, counter reset handling, traffic discrepancy metrics and retries for pending data.
+- Added environment configuration, automatic reconnection, graceful shutdown and periodic status logs.
+- Added CLI flags for all runtime settings, plus `--help` and `--version`. Environment variables take precedence over flags.
+- Added Docker, Docker Compose, GitHub Actions CI and cross-platform release builds.
+- Released under the MIT License.
 
 ### Changed
 
-- 配置按组件分组，分离默认值、解析、校验和应用生命周期，日志由应用实例注入。
-- README 调整为面向普通用户的安装、配置和排障指南，开发与架构文档迁移到 `docs/`。
+- Grouped settings by component, separated defaults, parsing, validation and application lifecycle, and injected a logger per application instance.
+- Focused the README on installation, configuration and troubleshooting. Moved development and architecture guides to `docs/`.
 
 ### Fixed
 
-- 监听端口失败返回非零退出码，关闭时等待后台任务退出。
-- 拒绝小于 1 毫秒或非整毫秒的连接快照间隔，避免请求参数被截断。
+- Return a nonzero exit code if the listener cannot bind and wait for background workers during shutdown.
+- Reject connection snapshot intervals below one millisecond or containing fractional milliseconds to prevent truncation in requests.
 
-[Unreleased]: https://github.com/tiancheng91/mihomo-exporter/compare/v0.1.1...HEAD
-[0.1.1]: https://github.com/tiancheng91/mihomo-exporter/compare/v0.1.0...v0.1.1
-[0.1.0]: https://github.com/tiancheng91/mihomo-exporter/releases/tag/v0.1.0
+[Unreleased]: https://github.com/m4ex/mihomo-exporter/compare/v0.2.0...HEAD
+[0.2.0]: https://github.com/m4ex/mihomo-exporter/releases/tag/v0.2.0

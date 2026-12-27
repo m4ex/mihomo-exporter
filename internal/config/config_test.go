@@ -19,13 +19,13 @@ func TestDefaultsAndPrecedence(t *testing.T) {
 	if err != nil || c != Defaults() {
 		t.Fatalf("defaults: %+v %v", c, err)
 	}
-	c, _, err = Parse([]string{"--connection-interval=2s", "--mihomo-secret=cli", "--output-prometheus=false", "--output-telegraf"}, environment(map[string]string{
-		"CONNECTION_INTERVAL": "3s", "MIHOMO_SECRET": "", "OUTPUT_PROMETHEUS": "true",
+	c, _, err = Parse([]string{"--connection-interval=2s", "--mihomo-secret=cli", "--mihomo-collect-logs", "--mihomo-vps-hosts=vpn.test"}, environment(map[string]string{
+		"CONNECTION_INTERVAL": "3s", "MIHOMO_SECRET": "", "MIHOMO_COLLECT_LOGS": "0",
 	}), io.Discard)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if c.Mihomo.ConnectionInterval != 3*time.Second || c.Mihomo.Secret != "" || !c.Prometheus.Enabled || !c.Telegraf.Enabled {
+	if c.Mihomo.ConnectionInterval != 3*time.Second || c.Mihomo.Secret != "" || c.CollectLogs || c.VPSHosts != "vpn.test" || !c.EnableClients {
 		t.Fatalf("incorrect precedence: %+v", c)
 	}
 }
@@ -39,7 +39,8 @@ func TestInvalidInputs(t *testing.T) {
 		{"unknown flag", []string{"--unknown"}, nil},
 		{"positional", []string{"unexpected"}, nil},
 		{"bad duration", nil, map[string]string{"HTTP_TIMEOUT": "oops"}},
-		{"bad bool", nil, map[string]string{"OUTPUT_TELEGRAF": "maybe"}},
+		{"bad bool", nil, map[string]string{"MIHOMO_COLLECT_LOGS": "maybe"}},
+		{"disabled clients", []string{"--enable-clients=false", "--enable-client-proxy"}, nil},
 		{"sub millisecond", []string{"--connection-interval=1us"}, nil},
 		{"fractional millisecond", []string{"--connection-interval=1500us"}, nil},
 		{"negative duration", []string{"--reconnect-interval=-1s"}, nil},

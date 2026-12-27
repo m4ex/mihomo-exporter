@@ -12,8 +12,8 @@ import (
 
 	"github.com/coder/websocket"
 	"github.com/coder/websocket/wsjson"
-	"github.com/tiancheng91/mihomo-exporter/internal/config"
-	"github.com/tiancheng91/mihomo-exporter/internal/mihomo"
+	"github.com/m4ex/mihomo-exporter/internal/config"
+	"github.com/m4ex/mihomo-exporter/internal/mihomo"
 )
 
 func TestListenFailureReturnsError(t *testing.T) {
@@ -30,8 +30,9 @@ func TestListenFailureReturnsError(t *testing.T) {
 }
 
 func TestCancellationStopsStreamsAndRun(t *testing.T) {
-	started := make(chan struct{}, 2)
-	stopped := make(chan struct{}, 2)
+	t.Parallel()
+	started := make(chan struct{}, 3)
+	stopped := make(chan struct{}, 3)
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		conn, err := websocket.Accept(w, r, nil)
 		if err != nil {
@@ -55,7 +56,7 @@ func TestCancellationStopsStreamsAndRun(t *testing.T) {
 	defer cancel()
 	done := make(chan error, 1)
 	go func() { done <- Run(ctx, cfg, slog.New(slog.NewTextHandler(io.Discard, nil)), "test", "test") }()
-	for i := 0; i < 2; i++ {
+	for range 3 {
 		select {
 		case <-started:
 		case <-time.After(5 * time.Second):
@@ -71,7 +72,7 @@ func TestCancellationStopsStreamsAndRun(t *testing.T) {
 	case <-time.After(5 * time.Second):
 		t.Fatal("Run did not stop")
 	}
-	for i := 0; i < 2; i++ {
+	for range 3 {
 		select {
 		case <-stopped:
 		case <-time.After(5 * time.Second):

@@ -1,71 +1,79 @@
 package collector
 
 import (
-	"math"
+	"maps"
+	"strings"
 	"sync"
 	"time"
 
-	"github.com/tiancheng91/mihomo-exporter/internal/mihomo"
+	"github.com/m4ex/mihomo-exporter/internal/mihomo"
+)
+
+const (
+	maxGroups = 1024
+	idleTTL   = time.Hour
+	overflow  = "__other__"
 )
 
 type Bytes struct{ Upload, Download uint64 }
+
+func (b *Bytes) add(d Bytes) {
+	b.Upload += d.Upload
+	b.Download += d.Download
+}
+
+func (b Bytes) delta(prev Bytes) Bytes {
+	return Bytes{b.Upload - min(b.Upload, prev.Upload), b.Download - min(b.Download, prev.Download)}
+}
+
 type Aggregate struct {
 	Bytes
 	Active uint64
 }
-type Pair struct{ Client, Proxy string }
-type ConnectionState struct {
-	SourceIP, ProxyNode string
-	Upload, Download    uint64
-	LastSeen            time.Time
+
+type group struct {
+	Aggregate
+	lastSeen time.Time
 }
+
+type Pair struct{ Client, Proxy string }
 
 type Snapshot struct {
 	Global                   Aggregate
 	UploadRate, DownloadRate uint64
-	Clients                  map[string]Aggregate
-	Proxies                  map[string]Aggregate
+	Clients, Proxies         map[string]Aggregate
 	ClientProxies            map[Pair]Aggregate
-	Tracked                  Bytes
-	Missed                   Bytes
+	Tracked, Missed          Bytes
 	TrackingRatio            float64
 	StreamConnected          map[string]bool
-	TelegrafPushErrors       uint64
-	TelegrafLastSuccess      float64
-}
-
-type PendingSnapshot struct {
-	Global                   Aggregate
-	UploadRate, DownloadRate uint64
-	Clients                  map[string]Aggregate
-	Proxies                  map[string]Aggregate
-	ClientProxies            map[Pair]Aggregate
 }
 
 type Collector struct {
-	mu                       sync.RWMutex
-	enableClientProxy        bool
-	connections              map[string]ConnectionState
-	global                   Aggregate
-	uploadRate, downloadRate uint64
-	clients                  map[string]Aggregate
-	proxies                  map[string]Aggregate
-	clientProxies            map[Pair]Aggregate
-	pendingGlobal            Bytes
-	pendingClients           map[string]Bytes
-	pendingProxies           map[string]Bytes
-	pendingClientProxies     map[Pair]Bytes
-	tracked, missed          Bytes
-	intervalTracked          Bytes
-	trackingRatio            float64
-	trafficBaseline          *Bytes
-	streamConnected          map[string]bool
-	telegrafPushErrors       uint64
-	telegrafLastSuccess      float64
+	mu          sync.RWMutex
+	data        Snapshot
+	clients     map[string]group
+	proxies     map[string]group
+	pairs       map[Pair]group
+	connections map[string]Bytes
+	baseline    Bytes
+	hasBaseline bool
+	interval    Bytes
 }
 
-func New(enableClientProxy bool) *Collector {
-	return &Collector{enableClientProxy: enableClientProxy, connections: map[string]ConnectionState{}, clients: map[string]Aggregate{}, proxies: map[string]Aggregate{}, clientProxies: map[Pair]Aggregate{}, pendingClients: map[string]Bytes{}, pendingProxies: map[string]Bytes{}, pendingClientProxies: map[Pair]Bytes{}, streamConnected: map[string]bool{"traffic": false, "connections": false}, trackingRatio: 1}
+func New(pairs bool) *Collector { return NewWithClients(true, pairs) }
+
+func NewWithClients(clients, pairs bool) *Collector {
+	c := &Collector{}
+	c.data.TrackingRatio = 1
+	c.data.StreamConnected = map[string]bool{"traffic": false, "connections": false}
+	c.proxies = make(map[string]group)
+	if clients {
+		c.clients = make(map[string]group)
+	}
+	if clients && pairs {
+		c.pairs = make(map[Pair]group)
+	}
+	return c
 }
 
 func ResolveProxyNode(conn mihomo.Connection) string {
@@ -78,242 +86,142 @@ func ResolveProxyNode(conn mihomo.Connection) string {
 func (c *Collector) ObserveTraffic(v mihomo.Traffic) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	c.uploadRate, c.downloadRate = v.Up, v.Down
+	s := &c.data
+	s.UploadRate, s.DownloadRate = v.Up, v.Down
 	current := Bytes{v.UpTotal, v.DownTotal}
-	if c.trafficBaseline == nil {
-		c.trafficBaseline = &current
-		c.intervalTracked = Bytes{}
+	delta := current.delta(c.baseline)
+	c.baseline = current
+	tracked := c.interval
+	c.interval = Bytes{}
+	if !c.hasBaseline {
+		c.hasBaseline = true
 		return
 	}
-	previous := *c.trafficBaseline
-	c.trafficBaseline = &current
-	delta := Bytes{}
-	if current.Upload >= previous.Upload {
-		delta.Upload = current.Upload - previous.Upload
+	s.Global.Bytes.add(delta)
+	s.Missed.add(delta.delta(tracked))
+	total := float64(delta.Upload) + float64(delta.Download)
+	observed := float64(tracked.Upload) + float64(tracked.Download)
+	switch {
+	case total > 0:
+		s.TrackingRatio = observed / total
+	case observed > 0:
+		s.TrackingRatio = 0
+	default:
+		s.TrackingRatio = 1
 	}
-	if current.Download >= previous.Download {
-		delta.Download = current.Download - previous.Download
-	}
-	c.global.Upload += delta.Upload
-	c.global.Download += delta.Download
-	c.pendingGlobal.Upload += delta.Upload
-	c.pendingGlobal.Download += delta.Download
-	total := delta.Upload + delta.Download
-	tracked := c.intervalTracked.Upload + c.intervalTracked.Download
-	if total == 0 {
-		if tracked == 0 {
-			c.trackingRatio = 1
-		} else {
-			c.trackingRatio = 0
+}
+
+func resetActive[K comparable](groups map[K]group, now time.Time) bool {
+	needsExpiry := false
+	for key, value := range groups {
+		if now.Sub(value.lastSeen) >= idleTTL {
+			if value.Active == 0 {
+				delete(groups, key)
+				continue
+			}
+			// After a long gap, check previously active groups against this snapshot.
+			needsExpiry = true
 		}
-	} else {
-		c.trackingRatio = float64(tracked) / float64(total)
+		if value.Active != 0 {
+			value.Active = 0
+			groups[key] = value
+		}
 	}
-	if delta.Upload > c.intervalTracked.Upload {
-		c.missed.Upload += delta.Upload - c.intervalTracked.Upload
+	return needsExpiry
+}
+
+func expireInactive[K comparable](groups map[K]group, now time.Time) {
+	maps.DeleteFunc(groups, func(_ K, v group) bool {
+		return v.Active == 0 && now.Sub(v.lastSeen) >= idleTTL
+	})
+}
+
+// Escape the reserved label and its escaped forms without merging real names.
+func groupLabel(name string) string {
+	if name == overflow || strings.HasPrefix(name, `\`) {
+		return `\` + name
 	}
-	if delta.Download > c.intervalTracked.Download {
-		c.missed.Download += delta.Download - c.intervalTracked.Download
+	return name
+}
+
+func record[K comparable](groups map[K]group, key, other K, delta Bytes, now time.Time) {
+	if groups == nil {
+		return
 	}
-	c.intervalTracked = Bytes{}
+	v, exists := groups[key]
+	_, hasOverflow := groups[other]
+	if !exists && (len(groups) > maxGroups || len(groups) == maxGroups && !hasOverflow) {
+		key = other
+		v = groups[key]
+	}
+	v.Active++
+	v.Bytes.add(delta)
+	v.lastSeen = now
+	groups[key] = v
 }
 
 func (c *Collector) ObserveConnections(snapshot mihomo.ConnectionsSnapshot, now time.Time) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	seen := make(map[string]struct{}, len(snapshot.Connections))
-	activeClients := map[string]uint64{}
-	activeProxies := map[string]uint64{}
-	activePairs := map[Pair]uint64{}
+	s := &c.data
+	expireClients := resetActive(c.clients, now)
+	expireProxies := resetActive(c.proxies, now)
+	expirePairs := resetActive(c.pairs, now)
+	next := make(map[string]Bytes, len(snapshot.Connections))
 	for _, conn := range snapshot.Connections {
-		if conn.ID == "" {
+		if _, duplicate := next[conn.ID]; duplicate || conn.ID == "" {
 			continue
 		}
-		client, proxy := conn.Metadata.SourceIP, ResolveProxyNode(conn)
-		seen[conn.ID] = struct{}{}
-		activeClients[client]++
-		activeProxies[proxy]++
-		pair := Pair{client, proxy}
-		if c.enableClientProxy {
-			activePairs[pair]++
-		}
+		current := Bytes{conn.Upload, conn.Download}
+		next[conn.ID] = current
+		var delta Bytes
 		if prev, ok := c.connections[conn.ID]; ok {
-			delta := Bytes{}
-			if conn.Upload >= prev.Upload {
-				delta.Upload = conn.Upload - prev.Upload
-			}
-			if conn.Download >= prev.Download {
-				delta.Download = conn.Download - prev.Download
-			}
-			// Attribute bytes to the metadata in the current complete snapshot.
-			c.addDelta(client, proxy, pair, delta)
+			delta = current.delta(prev)
+			c.interval.add(delta)
+			s.Tracked.add(delta)
 		}
-		c.connections[conn.ID] = ConnectionState{client, proxy, conn.Upload, conn.Download, now}
+		client, proxy := groupLabel(conn.Metadata.SourceIP), groupLabel(ResolveProxyNode(conn))
+		record(c.clients, client, overflow, delta, now)
+		record(c.proxies, proxy, overflow, delta, now)
+		record(c.pairs, Pair{client, proxy}, Pair{overflow, overflow}, delta, now)
 	}
-	for id := range c.connections {
-		if _, ok := seen[id]; !ok {
-			delete(c.connections, id)
-		}
+	if expireClients {
+		expireInactive(c.clients, now)
 	}
-	c.global.Active = uint64(len(seen))
-	setActive(c.clients, activeClients)
-	setActive(c.proxies, activeProxies)
-	if c.enableClientProxy {
-		setPairActive(c.clientProxies, activePairs)
+	if expireProxies {
+		expireInactive(c.proxies, now)
 	}
-}
-
-func (c *Collector) addDelta(client, proxy string, pair Pair, delta Bytes) {
-	c.tracked.Upload += delta.Upload
-	c.tracked.Download += delta.Download
-	c.intervalTracked.Upload += delta.Upload
-	c.intervalTracked.Download += delta.Download
-	addAggregate(c.clients, client, delta)
-	addAggregate(c.proxies, proxy, delta)
-	addBytes(c.pendingClients, client, delta)
-	addBytes(c.pendingProxies, proxy, delta)
-	if c.enableClientProxy {
-		addAggregate(c.clientProxies, pair, delta)
-		addBytes(c.pendingClientProxies, pair, delta)
+	if expirePairs {
+		expireInactive(c.pairs, now)
 	}
-}
-
-func addAggregate[K comparable](m map[K]Aggregate, key K, b Bytes) {
-	v := m[key]
-	v.Upload += b.Upload
-	v.Download += b.Download
-	m[key] = v
-}
-func addBytes[K comparable](m map[K]Bytes, key K, b Bytes) {
-	v := m[key]
-	v.Upload += b.Upload
-	v.Download += b.Download
-	m[key] = v
-}
-func setActive(m map[string]Aggregate, active map[string]uint64) {
-	for k, v := range m {
-		v.Active = active[k]
-		m[k] = v
-	}
-	for k, n := range active {
-		v := m[k]
-		v.Active = n
-		m[k] = v
-	}
-}
-func setPairActive(m map[Pair]Aggregate, active map[Pair]uint64) {
-	for k, v := range m {
-		v.Active = active[k]
-		m[k] = v
-	}
-	for k, n := range active {
-		v := m[k]
-		v.Active = n
-		m[k] = v
-	}
+	c.connections = next
+	s.Global.Active = uint64(len(next))
 }
 
 func (c *Collector) SetStreamConnected(stream string, connected bool) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	c.streamConnected[stream] = connected
+	c.data.StreamConnected[stream] = connected
 }
-func (c *Collector) RecordTelegrafError() { c.mu.Lock(); defer c.mu.Unlock(); c.telegrafPushErrors++ }
-func (c *Collector) RecordTelegrafSuccess(at time.Time) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	c.telegrafLastSuccess = float64(at.Unix())
+
+func totals[K comparable](groups map[K]group) map[K]Aggregate {
+	if len(groups) == 0 {
+		return nil
+	}
+	out := make(map[K]Aggregate, len(groups))
+	for k, v := range groups {
+		out[k] = v.Aggregate
+	}
+	return out
 }
 
 func (c *Collector) Snapshot() Snapshot {
 	c.mu.RLock()
 	defer c.mu.RUnlock()
-	return Snapshot{c.global, c.uploadRate, c.downloadRate, clone(c.clients), clone(c.proxies), clone(c.clientProxies), c.tracked, c.missed, c.trackingRatio, clone(c.streamConnected), c.telegrafPushErrors, c.telegrafLastSuccess}
-}
-
-func (c *Collector) PendingSnapshot() PendingSnapshot {
-	c.mu.RLock()
-	defer c.mu.RUnlock()
-	p := PendingSnapshot{Global: Aggregate{Bytes: c.pendingGlobal, Active: c.global.Active}, UploadRate: c.uploadRate, DownloadRate: c.downloadRate, Clients: map[string]Aggregate{}, Proxies: map[string]Aggregate{}, ClientProxies: map[Pair]Aggregate{}}
-	mergePending(p.Clients, c.pendingClients, c.clients)
-	mergePending(p.Proxies, c.pendingProxies, c.proxies)
-	if c.enableClientProxy {
-		mergePairPending(p.ClientProxies, c.pendingClientProxies, c.clientProxies)
-	}
-	return p
-}
-
-func (c *Collector) CommitPending(sent PendingSnapshot) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	c.pendingGlobal = subtract(c.pendingGlobal, sent.Global.Bytes)
-	commitMap(c.pendingClients, sent.Clients)
-	commitMap(c.pendingProxies, sent.Proxies)
-	if c.enableClientProxy {
-		commitPairMap(c.pendingClientProxies, sent.ClientProxies)
-	}
-}
-
-func mergePending(dst map[string]Aggregate, pending map[string]Bytes, totals map[string]Aggregate) {
-	for k, b := range pending {
-		dst[k] = Aggregate{Bytes: b}
-	}
-	for k, v := range totals {
-		x := dst[k]
-		x.Active = v.Active
-		dst[k] = x
-	}
-}
-func mergePairPending(dst map[Pair]Aggregate, pending map[Pair]Bytes, totals map[Pair]Aggregate) {
-	for k, b := range pending {
-		dst[k] = Aggregate{Bytes: b}
-	}
-	for k, v := range totals {
-		x := dst[k]
-		x.Active = v.Active
-		dst[k] = x
-	}
-}
-func subtract(a, b Bytes) Bytes {
-	return Bytes{saturatingSub(a.Upload, b.Upload), saturatingSub(a.Download, b.Download)}
-}
-func saturatingSub(a, b uint64) uint64 {
-	if b > a {
-		return 0
-	}
-	return a - b
-}
-func commitMap(pending map[string]Bytes, sent map[string]Aggregate) {
-	for k, v := range sent {
-		next := subtract(pending[k], v.Bytes)
-		if next == (Bytes{}) {
-			delete(pending, k)
-		} else {
-			pending[k] = next
-		}
-	}
-}
-func commitPairMap(pending map[Pair]Bytes, sent map[Pair]Aggregate) {
-	for k, v := range sent {
-		next := subtract(pending[k], v.Bytes)
-		if next == (Bytes{}) {
-			delete(pending, k)
-		} else {
-			pending[k] = next
-		}
-	}
-}
-func clone[K comparable, V any](src map[K]V) map[K]V {
-	dst := make(map[K]V, len(src))
-	for k, v := range src {
-		dst[k] = v
-	}
-	return dst
-}
-
-func (s Snapshot) SafeTrackingRatio() float64 {
-	if math.IsNaN(s.TrackingRatio) || math.IsInf(s.TrackingRatio, 0) {
-		return 0
-	}
-	return s.TrackingRatio
+	s := c.data
+	s.Clients = totals(c.clients)
+	s.Proxies = totals(c.proxies)
+	s.ClientProxies = totals(c.pairs)
+	s.StreamConnected = maps.Clone(s.StreamConnected)
+	return s
 }

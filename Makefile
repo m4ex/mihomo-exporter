@@ -2,7 +2,7 @@ VERSION ?= dev
 COMMIT ?= $(shell git rev-parse --short HEAD 2>/dev/null || echo unknown)
 LDFLAGS := -s -w -X main.version=$(VERSION) -X main.commit=$(COMMIT)
 
-.PHONY: build test vet check docker-build
+.PHONY: build test vet lint check docker-build
 
 build:
 	go build -trimpath -ldflags "$(LDFLAGS)" ./cmd/mihomo-exporter
@@ -13,7 +13,11 @@ test:
 vet:
 	go vet ./...
 
-check: test vet build
+lint: vet
+	@files="$$(gofmt -l cmd internal)" || exit 1; \
+	test -z "$$files" || { printf '%s\n' "$$files"; exit 1; }
+
+check: test lint build
 
 docker-build:
 	docker build -t mihomo-exporter:local .

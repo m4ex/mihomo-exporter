@@ -11,8 +11,8 @@ import (
 	"os/signal"
 	"syscall"
 
-	"github.com/tiancheng91/mihomo-exporter/internal/app"
-	"github.com/tiancheng91/mihomo-exporter/internal/config"
+	"github.com/m4ex/mihomo-exporter/internal/app"
+	"github.com/m4ex/mihomo-exporter/internal/config"
 )
 
 var version = "dev"

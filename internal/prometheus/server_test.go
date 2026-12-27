@@ -5,13 +5,14 @@ import (
 	"testing"
 	"time"
 
+	"github.com/m4ex/mihomo-exporter/internal/collector"
+	"github.com/m4ex/mihomo-exporter/internal/mihomo"
 	prom "github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/common/expfmt"
-	"github.com/tiancheng91/mihomo-exporter/internal/collector"
-	"github.com/tiancheng91/mihomo-exporter/internal/mihomo"
 )
 
-func TestExporterExposesMetricsWithoutConsumingPending(t *testing.T) {
+func TestExporterExposesCumulativeMetrics(t *testing.T) {
+	t.Parallel()
 	c := collector.New(true)
 	first := mihomo.ConnectionsSnapshot{Connections: []mihomo.Connection{{ID: "1", Metadata: mihomo.Metadata{SourceIP: "client"}, Chains: []string{"proxy"}}}}
 	c.ObserveConnections(first, time.Now())
@@ -44,7 +45,7 @@ func TestExporterExposesMetricsWithoutConsumingPending(t *testing.T) {
 			t.Errorf("metric %s not found", name)
 		}
 	}
-	if got := c.PendingSnapshot().Clients["client"].Bytes; got != (collector.Bytes{Upload: 7, Download: 9}) {
-		t.Fatalf("scrape consumed pending data: %+v", got)
+	if got := c.Snapshot().Clients["client"].Bytes; got != (collector.Bytes{Upload: 7, Download: 9}) {
+		t.Fatalf("scrape changed counters: %+v", got)
 	}
 }

@@ -5,7 +5,7 @@ services:
       MIHOMO_URL: http://host.docker.internal:9090
       MIHOMO_SECRET: ""
       OUTPUT_PROMETHEUS: "true"
-      OUTPUT_TELEGRAF: "false"
+      MIHOMO_COLLECT_LOGS: "true"
     ports:
       - "9091:9091"
     extra_hosts:

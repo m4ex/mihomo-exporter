@@ -24,7 +24,7 @@ jobs:
       - name: Verify
         run: |
           go test -race ./...
-          go vet ./...
+          make lint
 
       - name: Build release archives
         env:

@@ -6,9 +6,9 @@ import (
 	"net/http"
 	"time"
 
+	"github.com/m4ex/mihomo-exporter/internal/collector"
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/promhttp"
-	"github.com/tiancheng91/mihomo-exporter/internal/collector"
 )
 
 type Exporter struct {
@@ -43,8 +43,6 @@ func NewExporter(c *collector.Collector, enableClientProxy bool, version, commit
 		"missed_up":     d("mihomo_exporter_missed_upload_bytes_total", "Traffic upload bytes not observed through connection snapshots."),
 		"missed_down":   d("mihomo_exporter_missed_download_bytes_total", "Traffic download bytes not observed through connection snapshots."),
 		"stream":        d("mihomo_exporter_stream_connected", "Whether a Mihomo stream is currently connected.", "stream"),
-		"push_errors":   d("mihomo_exporter_telegraf_push_errors_total", "Failed Telegraf pushes."),
-		"push_success":  d("mihomo_exporter_telegraf_last_success_timestamp_seconds", "Unix timestamp of the last successful Telegraf push."),
 		"build":         d("mihomo_exporter_build_info", "Build information.", "version", "commit"),
 	}}
 }
@@ -78,7 +76,7 @@ func (e *Exporter) Collect(ch chan<- prometheus.Metric) {
 			emit("pair_active", prometheus.GaugeValue, float64(v.Active), k.Client, k.Proxy)
 		}
 	}
-	emit("ratio", prometheus.GaugeValue, s.SafeTrackingRatio())
+	emit("ratio", prometheus.GaugeValue, s.TrackingRatio)
 	emit("tracked_up", prometheus.CounterValue, float64(s.Tracked.Upload))
 	emit("tracked_down", prometheus.CounterValue, float64(s.Tracked.Download))
 	emit("missed_up", prometheus.CounterValue, float64(s.Missed.Upload))
@@ -90,16 +88,14 @@ func (e *Exporter) Collect(ch chan<- prometheus.Metric) {
 		}
 		emit("stream", prometheus.GaugeValue, value, stream)
 	}
-	emit("push_errors", prometheus.CounterValue, float64(s.TelegrafPushErrors))
-	emit("push_success", prometheus.GaugeValue, s.TelegrafLastSuccess)
 	emit("build", prometheus.GaugeValue, 1, e.version, e.commit)
 }
 
 type Server struct{ http *http.Server }
 
-func NewServer(listen string, exporter *Exporter) *Server {
+func NewServer(listen string, collectors ...prometheus.Collector) *Server {
 	registry := prometheus.NewRegistry()
-	registry.MustRegister(exporter)
+	registry.MustRegister(collectors...)
 	mux := http.NewServeMux()
 	mux.Handle("/metrics", promhttp.HandlerFor(registry, promhttp.HandlerOpts{}))
 	mux.HandleFunc("/healthz", func(w http.ResponseWriter, _ *http.Request) {

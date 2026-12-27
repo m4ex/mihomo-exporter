@@ -1,4 +1,4 @@
-module github.com/tiancheng91/mihomo-exporter
+module github.com/m4ex/mihomo-exporter
 
 go 1.23
 

@@ -1,10 +1,11 @@
 package collector
 
 import (
+	"strconv"
 	"testing"
 	"time"
 
-	"github.com/tiancheng91/mihomo-exporter/internal/mihomo"
+	"github.com/m4ex/mihomo-exporter/internal/mihomo"
 )
 
 func conn(id, client string, upload, download uint64, chains ...string) mihomo.Connection {
@@ -95,16 +96,97 @@ func TestTrafficDeltaAndCounterReset(t *testing.T) {
 	}
 }
 
-func TestPendingCommitOnlySubtractsSnapshot(t *testing.T) {
+func TestBoundedHistory(t *testing.T) {
+	t.Parallel()
+	c := New(true)
+	rows := make([]mihomo.Connection, 2*maxGroups)
+	for i := range rows {
+		key := strconv.Itoa(i)
+		rows[i] = conn(key, key, 0, 0, key)
+	}
+	start := time.Unix(1000, 0)
+	c.ObserveConnections(mihomo.ConnectionsSnapshot{Connections: rows}, start)
+	s := c.Snapshot()
+	if len(s.Clients) > maxGroups+1 || len(s.Proxies) > maxGroups+1 || len(s.ClientProxies) > maxGroups+1 || s.Global.Active != uint64(len(rows)) || s.Clients[overflow].Active != maxGroups {
+		t.Fatal("unexpected cardinality or lost connections")
+	}
+	c.ObserveConnections(mihomo.ConnectionsSnapshot{}, start.Add(idleTTL))
+	s = c.Snapshot()
+	if len(s.Clients)+len(s.Proxies)+len(s.ClientProxies) != 0 {
+		t.Fatal("expired groups retained on first empty snapshot")
+	}
+}
+
+func TestOverflowPreservesTotalsAndNames(t *testing.T) {
+	t.Parallel()
+	c := New(true)
+	rows := make([]mihomo.Connection, maxGroups+1)
+	for i := range rows {
+		name := strconv.Itoa(i)
+		rows[i] = conn(name, name, 0, 0, name)
+	}
+	rows[0].Chains[0] = overflow
+	rows[1].Chains[0] = `\__other__`
+	observe(c, rows...)
+	for i := range rows {
+		rows[i].Upload = uint64(i + 1)
+		rows[i].Download = 2
+	}
+	observe(c, rows...)
+	s := c.Snapshot()
+	if s.Proxies[`\__other__`].Upload != 1 || s.Proxies[`\\__other__`].Upload != 2 || s.Proxies[overflow].Upload != maxGroups+1 {
+		t.Fatal("real proxy names merged with overflow")
+	}
+	var clients, proxies, pairs Bytes
+	for _, v := range s.Clients {
+		clients.add(v.Bytes)
+	}
+	for _, v := range s.Proxies {
+		proxies.add(v.Bytes)
+	}
+	for _, v := range s.ClientProxies {
+		pairs.add(v.Bytes)
+	}
+	if clients != s.Tracked || proxies != s.Tracked || pairs != s.Tracked {
+		t.Fatal("lost bytes during overflow")
+	}
+}
+
+func TestExpiryReusesSlotWhileOverflowActive(t *testing.T) {
+	t.Parallel()
 	c := New(false)
+	start := time.Unix(1000, 0)
+	rows := make([]mihomo.Connection, maxGroups+1)
+	for i := range rows {
+		key := strconv.Itoa(i)
+		rows[i] = conn(key, key, 0, 0, key)
+	}
+	c.ObserveConnections(mihomo.ConnectionsSnapshot{Connections: rows}, start)
+	c.ObserveConnections(mihomo.ConnectionsSnapshot{Connections: rows[1:]}, start.Add(idleTTL-time.Second))
+	if _, ok := c.Snapshot().Clients["0"]; !ok {
+		t.Fatal("expired before TTL")
+	}
+	rows[0] = conn("new", "new", 0, 0, "new")
+	c.ObserveConnections(mihomo.ConnectionsSnapshot{Connections: rows}, start.Add(idleTTL))
+	s := c.Snapshot()
+	if _, ok := s.Clients["0"]; ok || s.Clients["new"].Active != 1 || s.Clients[overflow].Active != 1 {
+		t.Fatal("expired slot not reused at TTL boundary")
+	}
+	rows[1].Upload = 5
+	c.ObserveConnections(mihomo.ConnectionsSnapshot{Connections: rows}, start.Add(3*idleTTL))
+	if c.Snapshot().Clients["1"].Upload != 5 {
+		t.Fatal("lost active client after snapshot gap")
+	}
+}
+
+func TestClientsDisabled(t *testing.T) {
+	t.Parallel()
+	c := NewWithClients(false, false)
 	observe(c, conn("1", "c", 0, 0, "p"))
 	observe(c, conn("1", "c", 10, 20, "p"))
-	first := c.PendingSnapshot()
-	observe(c, conn("1", "c", 15, 27, "p"))
-	c.CommitPending(first)
-	pending := c.PendingSnapshot()
-	if pending.Clients["c"].Bytes != (Bytes{5, 7}) || pending.Proxies["p"].Bytes != (Bytes{5, 7}) {
-		t.Fatalf("new delta was cleared: %+v", pending)
+	s := c.Snapshot()
+	if len(s.Clients)+len(s.ClientProxies) != 0 || s.Proxies["p"].Download != 20 {
+		t.Fatal("unexpected client or proxy data")
 	}
 }
 
