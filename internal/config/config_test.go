@@ -44,6 +44,8 @@ func TestInvalidInputs(t *testing.T) {
 		{"sub millisecond", []string{"--connection-interval=1us"}, nil},
 		{"fractional millisecond", []string{"--connection-interval=1500us"}, nil},
 		{"negative duration", []string{"--reconnect-interval=-1s"}, nil},
+		{"zero proxy interval", []string{"--mihomo-proxy-poll-interval=0"}, nil},
+		{"bad proxy switch", nil, map[string]string{"MIHOMO_COLLECT_PROXIES": "maybe"}},
 		{"no outputs", []string{"--output-prometheus=false"}, nil},
 		{"bad URL", []string{"--mihomo-url=ftp://localhost"}, nil},
 		{"bad listen", []string{"--prometheus-listen=localhost"}, nil},
@@ -55,6 +57,23 @@ func TestInvalidInputs(t *testing.T) {
 				t.Fatal("expected error")
 			}
 		})
+	}
+}
+
+func TestProxyOptions(t *testing.T) {
+	if Defaults().CollectProxies || Defaults().ProxyPollInterval != 15*time.Second {
+		t.Fatal("unexpected proxy defaults")
+	}
+	args := []string{"--mihomo-collect-proxies", "--mihomo-proxy-poll-interval=2s"}
+	c, _, err := Parse(args, environment(nil), io.Discard)
+	if err != nil || !c.CollectProxies || c.ProxyPollInterval != 2*time.Second {
+		t.Fatalf("flags: %+v %v", c, err)
+	}
+	c, _, err = Parse(args, environment(map[string]string{
+		"MIHOMO_COLLECT_PROXIES": "false", "MIHOMO_PROXY_POLL_INTERVAL": "3s",
+	}), io.Discard)
+	if err != nil || c.CollectProxies || c.ProxyPollInterval != 3*time.Second {
+		t.Fatalf("environment: %+v %v", c, err)
 	}
 }
 

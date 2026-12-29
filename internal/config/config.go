@@ -16,6 +16,8 @@ type Config struct {
 	Mihomo            Mihomo
 	Prometheus        Prometheus
 	CollectLogs       bool
+	CollectProxies    bool
+	ProxyPollInterval time.Duration
 	VPSHosts          string
 	EnableClients     bool
 	HTTP              HTTP
@@ -42,12 +44,13 @@ type HTTP struct {
 // Defaults returns a fresh configuration with no dependency on process state.
 func Defaults() Config {
 	return Config{
-		Mihomo:        Mihomo{URL: "http://127.0.0.1:9090", ConnectionInterval: time.Second, ReconnectInterval: time.Second},
-		Prometheus:    Prometheus{Enabled: true, Listen: ":9091"},
-		CollectLogs:   true,
-		EnableClients: true,
-		HTTP:          HTTP{Timeout: 5 * time.Second},
-		LogLevel:      "info",
+		Mihomo:            Mihomo{URL: "http://127.0.0.1:9090", ConnectionInterval: time.Second, ReconnectInterval: time.Second},
+		Prometheus:        Prometheus{Enabled: true, Listen: ":9091"},
+		CollectLogs:       true,
+		ProxyPollInterval: 15 * time.Second,
+		EnableClients:     true,
+		HTTP:              HTTP{Timeout: 5 * time.Second},
+		LogLevel:          "info",
 	}
 }
 
@@ -70,6 +73,8 @@ func Parse(args []string, lookupEnv func(string) (string, bool), output io.Write
 	fs.BoolVar(&c.Prometheus.Enabled, "output-prometheus", c.Prometheus.Enabled, "Enable Prometheus (OUTPUT_PROMETHEUS)")
 	fs.StringVar(&c.Prometheus.Listen, "prometheus-listen", c.Prometheus.Listen, "Listen address (PROMETHEUS_LISTEN)")
 	fs.BoolVar(&c.CollectLogs, "mihomo-collect-logs", c.CollectLogs, "Count warning and error events (MIHOMO_COLLECT_LOGS)")
+	fs.BoolVar(&c.CollectProxies, "mihomo-collect-proxies", c.CollectProxies, "Collect proxy groups and existing checks (MIHOMO_COLLECT_PROXIES)")
+	fs.DurationVar(&c.ProxyPollInterval, "mihomo-proxy-poll-interval", c.ProxyPollInterval, "Proxy polling interval (MIHOMO_PROXY_POLL_INTERVAL)")
 	fs.StringVar(&c.VPSHosts, "mihomo-vps-hosts", "", "Space-separated server hosts without ports (MIHOMO_VPS_HOSTS)")
 	fs.BoolVar(&c.EnableClients, "enable-clients", c.EnableClients, "Expose per-client metrics (ENABLE_CLIENTS)")
 	fs.DurationVar(&c.HTTP.Timeout, "http-timeout", c.HTTP.Timeout, "HTTP timeout (HTTP_TIMEOUT)")
@@ -124,6 +129,7 @@ func (c Config) Validate() error {
 		value time.Duration
 	}{
 		{"HTTP_TIMEOUT", c.HTTP.Timeout}, {"RECONNECT_INTERVAL", c.Mihomo.ReconnectInterval},
+		{"MIHOMO_PROXY_POLL_INTERVAL", c.ProxyPollInterval},
 	} {
 		if item.value <= 0 {
 			return fmt.Errorf("%s must be greater than zero", item.name)

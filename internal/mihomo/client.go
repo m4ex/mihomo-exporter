@@ -42,6 +42,7 @@ type ConnectionsSnapshot struct {
 type Client struct {
 	baseURL, secret string
 	http            *http.Client
+	rest            *http.Client
 }
 
 // Close releases idle transport connections after streaming workers have stopped.
@@ -53,7 +54,18 @@ func NewClient(baseURL, secret string, timeout time.Duration) *Client {
 	transport.ResponseHeaderTimeout = timeout
 	transport.TLSHandshakeTimeout = timeout
 	transport.IdleConnTimeout = timeout
-	return &Client{baseURL: strings.TrimRight(baseURL, "/"), secret: secret, http: &http.Client{Transport: transport}}
+	return &Client{
+		baseURL: strings.TrimRight(baseURL, "/"), secret: secret,
+		http: &http.Client{Transport: transport},
+		rest: &http.Client{Transport: transport, Timeout: timeout,
+			CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }},
+	}
+}
+
+func (c *Client) authorize(header http.Header) {
+	if c.secret != "" {
+		header.Set("Authorization", "Bearer "+c.secret)
+	}
 }
 
 func (c *Client) StreamTraffic(ctx context.Context, receive func(Traffic)) error {
@@ -94,9 +106,7 @@ func (c *Client) stream(ctx context.Context, path string, query url.Values, read
 	}
 	endpoint.RawQuery = query.Encode()
 	header := make(http.Header)
-	if c.secret != "" {
-		header.Set("Authorization", "Bearer "+c.secret)
-	}
+	c.authorize(header)
 	conn, response, err := websocket.Dial(ctx, endpoint.String(), &websocket.DialOptions{HTTPClient: c.http, HTTPHeader: header})
 	if err != nil {
 		if response != nil {

@@ -48,6 +48,11 @@ func Run(parent context.Context, cfg config.Config, logger *slog.Logger, version
 		collectors = append(collectors, logs.Registry)
 		start(func() { logs.Run(ctx, client, logger, cfg.Mihomo.ReconnectInterval) })
 	}
+	if cfg.CollectProxies {
+		monitor := &collector.ProxyMonitor{}
+		collectors = append(collectors, promoutput.NewProxyExporter(monitor))
+		start(func() { monitor.Run(ctx, client, logger, cfg.ProxyPollInterval) })
+	}
 	subscribe := func(name string, stream func(func()) error) {
 		start(func() {
 			mihomo.Reconnect(ctx, logger, name, cfg.Mihomo.ReconnectInterval, func(ready func()) error {

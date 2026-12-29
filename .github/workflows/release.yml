@@ -51,6 +51,8 @@ jobs:
               -o "$stage/$binary" ./cmd/mihomo-exporter
 
             cp LICENSE README.md CHANGELOG.md "$stage/"
+            mkdir -p "$stage/docs"
+            cp docs/metrics.md docs/grafana.md "$stage/docs/"
 
             if [ "$goos" = "windows" ]; then
               (cd "$stage" && zip -q -r "$GITHUB_WORKSPACE/dist/${base}.zip" .)

@@ -30,10 +30,34 @@ func TestListenFailureReturnsError(t *testing.T) {
 }
 
 func TestCancellationStopsStreamsAndRun(t *testing.T) {
+	for _, proxies := range []bool{false, true} {
+		name := "default"
+		if proxies {
+			name = "with proxies"
+		}
+		t.Run(name, func(t *testing.T) { testCancellation(t, proxies) })
+	}
+}
+
+func testCancellation(t *testing.T, proxies bool) {
 	t.Parallel()
-	started := make(chan struct{}, 3)
-	stopped := make(chan struct{}, 3)
+	n := 3
+	if proxies {
+		n++
+	}
+	started := make(chan struct{}, n)
+	stopped := make(chan struct{}, n)
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/proxies" {
+			if !proxies {
+				t.Error("disabled collector requested /proxies")
+				return
+			}
+			started <- struct{}{}
+			<-r.Context().Done()
+			stopped <- struct{}{}
+			return
+		}
 		conn, err := websocket.Accept(w, r, nil)
 		if err != nil {
 			return
@@ -50,13 +74,14 @@ func TestCancellationStopsStreamsAndRun(t *testing.T) {
 	}))
 	defer server.Close()
 	cfg := config.Defaults()
+	cfg.CollectProxies = proxies
 	cfg.Mihomo.URL = server.URL
 	cfg.Prometheus.Listen = "127.0.0.1:0"
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	done := make(chan error, 1)
 	go func() { done <- Run(ctx, cfg, slog.New(slog.NewTextHandler(io.Discard, nil)), "test", "test") }()
-	for range 3 {
+	for range n {
 		select {
 		case <-started:
 		case <-time.After(5 * time.Second):
@@ -72,7 +97,7 @@ func TestCancellationStopsStreamsAndRun(t *testing.T) {
 	case <-time.After(5 * time.Second):
 		t.Fatal("Run did not stop")
 	}
-	for range 3 {
+	for range n {
 		select {
 		case <-stopped:
 		case <-time.After(5 * time.Second):
